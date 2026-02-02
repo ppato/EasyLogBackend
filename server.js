@@ -13,8 +13,12 @@ const logRoutes   = require('./routes/log.routes');    // protegidas (montadas e
 const userRoutes  = require('./routes/user.routes');   // protegidas (montadas en /api/users)
 const queryRoutes = require('./routes/query.routes');  // públicas (o protégelas si quieres)
 const quotaRoutes = require('./routes/quota.routes');  // públicas (o protégelas si quieres)
+const copilotRoutes = require('./routes/copilot.routes');
+
 
 const insightsRoutes = require('./routes/insights.routes');
+const runbookRoutes = require('./routes/runbook.routes');
+const incidentRoutes = require('./routes/incident.routes');
 
 // Middleware de autenticación (JWT)
 const auth = require('./middlewares/auth');
@@ -107,6 +111,10 @@ app.use('/api', quotaRoutes);  // /api/quota...
 app.use('/api/logs', auth, logRoutes);   // GET /api/logs, POST /api/logs, etc.
 app.use('/api/users', auth, userRoutes); // GET /api/users, ...
 app.use('/api/insights', auth, insightsRoutes); // GET /api/insights, GET /api/insights/spikes
+app.use('/api/copilot', auth, copilotRoutes); // POST /api/copilot/query
+app.use('/api/runbooks', auth, runbookRoutes);
+app.use('/api/incidents', auth, incidentRoutes);
+
 /* -------- 404 API -------- */
 app.use((req, res, next) => {
   if (req.path.startsWith('/api')) {
