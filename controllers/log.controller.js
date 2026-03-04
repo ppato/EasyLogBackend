@@ -113,45 +113,44 @@ async function upsertIncidentFromLog(savedLog, { resolvedByUserId = null } = {})
   const title = makeTitle({ app, service, level, message });
 
   // Upsert idempotente: companyId + fingerprint (unique index)
-  await Incident.findOneAndUpdate(
-    { companyId, fingerprint },
-    {
-      $setOnInsert: {
-        companyId,
-        fingerprint,
-        app,
-        service,
-        severity: level,
-        pattern,
-        title,
-        sampleMessage: message,
-        status: 'active',
-        firstSeenAt: ts,
-        lastSeenAt: ts,
-        occurrences: 1,
-        lastLogId: savedLog._id,
-        resolvedAt: null,
-        resolvedBy: null,
-        resolutionNote: ''
-      },
-      $set: {
-        // si ya existía, actualizamos “último visto”
-        app,
-        service,
-        severity: level,
-        sampleMessage: message,
-        lastSeenAt: ts,
-        lastLogId: savedLog._id,
-        status: 'active',      // si estaba resuelto, lo re-activamos
-        resolvedAt: null,
-        resolvedBy: null
-      },
-      $inc: {
-        occurrences: 1
-      }
+ // Upsert idempotente: companyId + fingerprint (unique index)
+await Incident.findOneAndUpdate(
+  { companyId, fingerprint },
+  {
+    $setOnInsert: {
+      companyId,
+      fingerprint,
+      app,
+      service,
+      severity: level,
+      pattern,
+      title,
+      sampleMessage: message,
+      status: 'OPEN',
+      firstSeenAt: ts,
+      lastSeenAt: ts,
+      occurrences: 0,          // ✅ clave
+      lastLogId: savedLog._id,
+      ackAt: null,
+      ackBy: null,
+      resolvedAt: null,
+      resolvedBy: null,
+      resolutionNote: null
     },
-    { upsert: true, new: true }
-  );
+    $set: {
+      app,
+      service,
+      severity: level,
+      sampleMessage: message,
+      lastSeenAt: ts,
+      lastLogId: savedLog._id
+      // no pisamos status acá
+    },
+    $inc: { occurrences: 1 }  // ✅ en el primer insert queda 1
+  },
+  { upsert: true, new: true }
+);
+
 }
 
 // ===================== POST /api/logs =====================
@@ -159,58 +158,81 @@ async function upsertIncidentFromLog(savedLog, { resolvedByUserId = null } = {})
 // Soporta dos flujos de auth:
 //  - Ingesta (middleware ingestAuth):   req.companyId  (preferido)
 //  - App/usuario (middleware verifyToken): req.user?.companyId
+// ===================== POST /api/logs =====================
+// Guarda log aplicando hard-limit por plan.
+// Soporta dos flujos de auth:
+//  - Ingesta (middleware ingestAuth):      req.companyId  (preferido)
+//  - App/usuario (middleware verifyToken): req.user?.companyId
 exports.createLog = async (req, res) => {
-  // companyId confiable (prioriza ingestAuth)
   const companyKey = req.companyId || req.user?.companyId;
 
   if (!companyKey || typeof companyKey !== 'string') {
     return res.status(400).json({ message: 'Missing companyId in token' });
   }
 
-  // userId: si viene de verifyToken úsalo; si no, admite el que venga en el body como metadato
   const userId = req.user?.id || req.body?.userId || null;
 
   try {
-    // 1) Obtener límite mensual desde Company.plan (o 'free') → Plan.monthlyLogLimit
-    const company = await Company.findOne({ companyId: companyKey }).lean().catch(() => null);
-    const planCode = company?.plan || 'free';
-    const plan = await Plan.findOne({ code: planCode }).lean().catch(() => null);
-    const limit = (company?.overrideMonthlyLogLimit ?? plan?.monthlyLogLimit) ?? 1000;
-
-    // 2) Consumir cupo con $inc ATÓMICO (con retry anti-duplicado)
+    // ✅ Periodo mensual (mes calendario) → resetea solo al cambiar YYYYMM
     const period = yyyymm();
-    const incBy = 1; // este endpoint inserta 1 log por request
 
+    // 1) Límite mensual: override en Company > Plan.monthlyLogLimit (TODO dinámico)
+    const company = await Company.findOne({ companyId: companyKey }).lean().catch(() => null);
+    if (!company) {
+      return res.status(404).json({
+        code: 'COMPANY_NOT_FOUND',
+        message: `Company not found: ${companyKey}`,
+      });
+    }
+
+    const planCode = company.plan || 'free';
+
+    const plan = await Plan.findOne({ code: planCode }).lean().catch(() => null);
+    const limit = company.overrideMonthlyLogLimit ?? plan?.monthlyLogLimit;
+
+    // ✅ Si falta config del plan, FALLA (no adivina con 1000)
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 0) {
+      return res.status(500).json({
+        code: 'PLAN_CONFIG_ERROR',
+        message: `Plan configuration error: monthlyLogLimit not defined for plan "${planCode}".`,
+        details: {
+          planCode,
+          companyId: companyKey,
+          overrideMonthlyLogLimit: company.overrideMonthlyLogLimit ?? null,
+          planMonthlyLogLimit: plan?.monthlyLogLimit ?? null,
+        },
+      });
+    }
+
+    // 2) Consumir cupo ATÓMICO (blindado con retry E11000)
+    const incBy = 1; // este endpoint inserta 1 log por request
     const usageDoc = await consumeMonthlyQuota({
       companyId: companyKey,
+      period,
       limit,
-      incBy
+      incBy,
     });
 
     if (!usageDoc) {
-      // Sin cupo → 429 con info útil
-      const cur = await Usage.findOne({ companyId: companyKey, period }).lean();
+      const cur = await Usage.findOne({ companyId: companyKey, period }).lean().catch(() => null);
       const used = cur?.logsIngested ?? 0;
+
       return res.status(429).json({
-        error: 'limit_exceeded',
+        code: 'QUOTA_EXCEEDED',
         message: `Cupo mensual (${limit.toLocaleString()}) alcanzado para ${period}.`,
         period,
         used,
         limit,
-        remaining: Math.max(limit - used, 0)
+        remaining: Math.max(limit - used, 0),
       });
     }
 
     // 3) Construir el log
     const { level, service, app, message, url, context, timestamp } = req.body;
 
-    // Validaciones mínimas (puedes endurecer si quieres)
+    // Validaciones mínimas
     if (!level || !message) {
-      // Rollback del cupo por payload inválido
-      await Usage.updateOne(
-        { companyId: companyKey, period },
-        { $inc: { logsIngested: -1 }, $set: { updatedAt: new Date() } }
-      ).catch(() => {});
+      await rollbackMonthlyQuota({ companyId: companyKey, period, incBy });
       return res.status(400).json({ message: 'level y message son requeridos' });
     }
 
@@ -227,27 +249,32 @@ exports.createLog = async (req, res) => {
       timestamp: ts,
       userId,
       // ⚠️ Ignora cualquier companyId del body y fuerza el del token
-      companyId: companyKey
+      companyId: companyKey,
     });
 
     try {
       await log.save();
 
-      // ✅ NUEVO: Upsert incidente basado en el log guardado
-      // (no rompas la ingesta si falla el incidente)
+      // Upsert incidente (no rompas la ingesta si falla)
       try {
         await upsertIncidentFromLog(log, { resolvedByUserId: req.user?.id || null });
       } catch (e) {
         console.warn('[incidents] upsert failed:', e?.message || e);
       }
 
-      return res.status(201).json({ message: 'Log saved', log });
+      return res.status(201).json({
+        message: 'Log saved',
+        log,
+        quota: {
+          period,
+          used: usageDoc?.logsIngested ?? null,
+          limit,
+          remaining: usageDoc?.logsIngested != null ? Math.max(limit - usageDoc.logsIngested, 0) : null,
+        },
+      });
     } catch (saveErr) {
       // 4) Rollback del cupo si falló el insert del log
-      await Usage.updateOne(
-        { companyId: companyKey, period },
-        { $inc: { logsIngested: -1 }, $set: { updatedAt: new Date() } }
-      ).catch(() => {});
+      await rollbackMonthlyQuota({ companyId: companyKey, period, incBy });
       throw saveErr;
     }
   } catch (err) {
@@ -255,6 +282,74 @@ exports.createLog = async (req, res) => {
     return res.status(500).json({ message: 'Error saving log' });
   }
 };
+
+/**
+ * Consume cuota mensual de forma ATÓMICA.
+ * - Si no hay doc para (companyId, period) lo crea
+ * - Si existe y hay cupo, incrementa
+ * - Si NO hay cupo, devuelve null
+ *
+ * IMPORTANTE: requiere índice único:
+ *   UsageSchema.index({ companyId: 1, period: 1 }, { unique: true })
+ */
+async function consumeMonthlyQuota({ companyId, period, limit, incBy }) {
+  // retry 1 vez por carrera de upsert (E11000)
+  try {
+    return await _consumeMonthlyQuota({ companyId, period, limit, incBy });
+  } catch (e) {
+    if (e?.code === 11000) {
+      return await _consumeMonthlyQuota({ companyId, period, limit, incBy });
+    }
+    throw e;
+  }
+}
+
+async function _consumeMonthlyQuota({ companyId, period, limit, incBy }) {
+  const maxBefore = limit - incBy;
+
+  const doc = await Usage.findOneAndUpdate(
+    {
+      companyId,
+      period,
+      $or: [
+        { logsIngested: { $exists: false } },
+        { logsIngested: { $lte: maxBefore } },
+      ],
+    },
+    {
+      $setOnInsert: { companyId, period, createdAt: new Date() },
+      $inc: { logsIngested: incBy },
+      $set: { updatedAt: new Date() },
+    },
+    { new: true, upsert: true }
+  ).lean();
+
+  // Si no calzó el filtro (no hay cupo), devuelve null
+  return doc || null;
+}
+
+/**
+ * Rollback seguro del cupo:
+ * - decrementa incBy
+ * - clamp: evita que logsIngested quede negativo
+ */
+async function rollbackMonthlyQuota({ companyId, period, incBy }) {
+  try {
+    // decrementa
+    await Usage.updateOne(
+      { companyId, period },
+      { $inc: { logsIngested: -incBy }, $set: { updatedAt: new Date() } }
+    );
+
+    // clamp a 0 por seguridad (evita negativos por dobles rollbacks)
+    await Usage.updateOne(
+      { companyId, period, logsIngested: { $lt: 0 } },
+      { $set: { logsIngested: 0, updatedAt: new Date() } }
+    );
+  } catch (_) {
+    // no rompas la ingesta por rollback
+  }
+}
 
 // ===================== GET /api/logs =====================
 exports.getLogs = async (req, res) => {
@@ -292,7 +387,10 @@ exports.getServiceStatus = async (req, res) => {
     const companyKey = req.user?.companyId;
     if (!companyKey) return res.status(401).json({ message: 'Unauthorized' });
 
-    const logs = await Log.find({ companyId: companyKey }).sort({ timestamp: -1 });
+   // const logs = await Log.find({ companyId: companyKey }).sort({ timestamp: -1 });
+   const logs = await Log.find({ companyId: companyKey })
+  .sort({ timestamp: -1 })  // más recientes primero
+  .limit(5000);             // solo los últimos 5000
 
     const servicioMap = new Map();
     for (const log of logs) {

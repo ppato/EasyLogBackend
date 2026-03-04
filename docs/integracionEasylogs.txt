@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Manual de Integración — EasyLogs (Cliente)</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      line-height: 1.6;
+      margin: 40px;
+      color: #222;
+    }
+    h1, h2, h3 {
+      color: #1f2937;
+    }
+    h1 {
+      border-bottom: 2px solid #e5e7eb;
+      padding-bottom: 10px;
+    }
+    h2 {
+      margin-top: 40px;
+      border-left: 4px solid #2563eb;
+      padding-left: 10px;
+    }
+    h3 {
+      margin-top: 25px;
+    }
+    pre {
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      padding: 15px;
+      overflow-x: auto;
+    }
+    code {
+      color: #111827;
+    }
+    ul {
+      margin-left: 20px;
+    }
+    .note {
+      background: #eff6ff;
+      border-left: 4px solid #2563eb;
+      padding: 12px;
+      margin: 20px 0;
+    }
+    .warn {
+      background: #fff7ed;
+      border-left: 4px solid #f97316;
+      padding: 12px;
+      margin: 20px 0;
+    }
+  </style>
+</head>
+
+<body>
+
+<h1>Manual de Integración — EasyLogs (Cliente)</h1>
+
+<h2>1) ¿Qué hace EasyLogs?</h2>
+<p>
+EasyLogs permite centralizar logs y errores de aplicaciones enviando eventos
+mediante HTTP hacia la plataforma EasyLogs.
+</p>
+
+<p><strong>Endpoint de ingesta (producción):</strong></p>
+<pre><code>POST https://easylogbackend.onrender.com/api/logs</code></pre>
+
+<p><strong>Headers requeridos:</strong></p>
+<ul>
+  <li><code>Authorization: Bearer &lt;TOKEN_DE_INGESTA&gt;</code></li>
+  <li><code>Content-Type: application/json</code></li>
+</ul>
+
+<p>
+<strong>No enviar <code>companyId</code></strong>: EasyLogs lo resuelve desde el token.
+</p>
+
+---
+
+<h2>2) Payload mínimo</h2>
+<pre><code>{
+  "level": "info | warning | error | critical",
+  "service": "nombre-del-servicio",
+  "app": "nombre-de-la-app",
+  "message": "texto descriptivo",
+  "url": "/ruta/opcional",
+  "context": { "clave": "valor" },
+  "timestamp": "YYYY-MM-DDTHH:mm:ss.SSSZ",
+  "userId": "opcional"
+}</code></pre>
+
+---
+
+<h2>3) Formas de integración soportadas</h2>
+
+<h3>Modo A — Integración manual (try/catch o eventos de negocio)</h3>
+<p>
+Este es el modo más simple. La aplicación envía logs explícitamente desde:
+</p>
+<ul>
+  <li>bloques <code>try/catch</code></li>
+  <li>validaciones de negocio</li>
+  <li>eventos relevantes (ej: pago rechazado, login fallido)</li>
+</ul>
+
+<div class="note">
+<strong>Cuándo usar este modo:</strong><br>
+✔ MVP rápido<br>
+✔ Logs de negocio importantes<br>
+✔ Sistemas legacy
+</div>
+
+<h3>Ejemplos rápidos</h3>
+
+<h4>cURL</h4>
+<pre><code>curl -X POST "https://easylogbackend.onrender.com/api/logs" \
+-H "Authorization: Bearer &lt;TOKEN_DE_INGESTA&gt;" \
+-H "Content-Type: application/json" \
+-d '{"level":"info","service":"web","app":"miapp","message":"ok"}'</code></pre>
+
+<h4>Node.js</h4>
+<pre><code>async function easylog(token, data) {
+  return fetch("https://easylogbackend.onrender.com/api/logs", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data)
+  });
+}</code></pre>
+
+<h4>Python</h4>
+<pre><code>import os, requests
+
+requests.post(
+  "https://easylogbackend.onrender.com/api/logs",
+  headers={
+    "Authorization": f"Bearer {os.getenv('EASYLOGS_TOKEN')}",
+    "Content-Type": "application/json"
+  },
+  json={
+    "level": "error",
+    "service": "api",
+    "app": "miapp",
+    "message": "Error controlado"
+  }
+)</code></pre>
+
+<h4>Spring Boot (WebClient)</h4>
+<pre><code>WebClient client = WebClient.builder()
+  .baseUrl("https://easylogbackend.onrender.com")
+  .defaultHeader(HttpHeaders.AUTHORIZATION,
+    "Bearer " + System.getenv("EASYLOGS_TOKEN"))
+  .build();
+
+client.post()
+  .uri("/api/logs")
+  .contentType(MediaType.APPLICATION_JSON)
+  .bodyValue(Map.of(
+    "level","error",
+    "service","api",
+    "app","miapp",
+    "message","Error controlado"
+  ))
+  .retrieve()
+  .bodyToMono(Void.class)
+  .block();</code></pre>
+
+<h4>.NET</h4>
+<pre><code>var http = new HttpClient {
+  BaseAddress = new Uri("https://easylogbackend.onrender.com")
+};
+
+http.DefaultRequestHeaders.Authorization =
+  new AuthenticationHeaderValue(
+    "Bearer",
+    Environment.GetEnvironmentVariable("EASYLOGS_TOKEN")
+  );
+
+await http.PostAsJsonAsync("/api/logs", new {
+  level = "error",
+  service = "api",
+  app = "miapp",
+  message = "Error controlado"
+});</code></pre>
+
+---
+
+<h3>Modo B — Integración automática (sin tocar try/catch)</h3>
+
+<p>
+En este modo, EasyLogs se integra utilizando el <strong>manejo global de errores</strong>
+del framework.
+</p>
+
+<p>
+El handler global captura excepciones no manejadas y envía el log automáticamente
+a EasyLogs mediante <code>POST /api/logs</code>.
+</p>
+
+<div class="note">
+<strong>Importante:</strong><br>
+Este enfoque <strong>NO requiere SDK</strong> y <strong>NO requiere modificar try/catch existentes</strong>.
+Se implementa con código nativo del framework.
+</div>
+
+<h3>Qué se captura automáticamente</h3>
+<ul>
+  <li>Excepciones no manejadas</li>
+  <li>Errores HTTP que llegan al handler global</li>
+  <li>Errores de proceso (cuando el framework lo permite)</li>
+</ul>
+
+<h3>Cómo se implementa por tecnología</h3>
+
+<h4>Node.js</h4>
+<ul>
+  <li>Middleware global de error (<code>(err, req, res, next)</code>)</li>
+  <li><code>process.on("unhandledRejection")</code></li>
+  <li><code>process.on("uncaughtException")</code></li>
+</ul>
+
+<h4>Spring Boot</h4>
+<ul>
+  <li><code>@ControllerAdvice</code> para excepciones</li>
+  <li><code>Thread.setDefaultUncaughtExceptionHandler</code></li>
+</ul>
+
+<h4>.NET</h4>
+<ul>
+  <li>Middleware global (<code>UseExceptionHandler</code>)</li>
+  <li><code>AppDomain.CurrentDomain.UnhandledException</code></li>
+</ul>
+
+<h4>Python</h4>
+<ul>
+  <li>Exception handlers globales (FastAPI / Flask / Django)</li>
+  <li>Hooks de error del framework</li>
+</ul>
+
+<div class="warn">
+<strong>Nota:</strong><br>
+Este modo captura errores técnicos.  
+Para eventos de negocio (ej: “pago rechazado”), se recomienda usar el Modo A.
+</div>
+
+---
+
+<h2>4) Seguridad del token</h2>
+<ul>
+  <li>No hardcodear el token</li>
+  <li>Usar variables de entorno o secret managers</li>
+  <li>Rotar token cada 30–90 días</li>
+</ul>
+
+---
+
+<h2>5) Buenas prácticas</h2>
+<ul>
+  <li>Enviar logs en background</li>
+  <li>Timeout 3–5s</li>
+  <li>No incluir PII sensible</li>
+  <li>Usar UTC (<code>new Date().toISOString()</code>)</li>
+</ul>
+
+---
+
+<h2>6) Resumen</h2>
+<ul>
+  <li>EasyLogs puede integrarse <strong>manualmente</strong> o de forma <strong>automática</strong></li>
+  <li>La integración automática no requiere SDK</li>
+  <li>No es necesario modificar try/catch existentes</li>
+  <li>El SDK es una mejora futura, no un requisito</li>
+</ul>
+
+</body>
+</html>
+
