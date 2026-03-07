@@ -19,7 +19,6 @@ function parseWindowToMs(windowStr = '60m') {
 }
 
 function getCompanyKey(req) {
-  // Consistente con tu log.controller:
   // - ingestAuth => req.companyId
   // - verifyToken => req.user?.companyId
   return req.companyId || req.user?.companyId;
@@ -34,7 +33,6 @@ function getUserId(req) {
 const severityPriority = { critical: 0, warning: 1, info: 2 };
 
 // ===================== GET /api/incidents/active =====================
-// Devuelve incidentes activos dentro de una ventana por lastSeenAt
 exports.getActiveIncidents = async (req, res) => {
   try {
     const companyKey = getCompanyKey(req);
@@ -49,17 +47,16 @@ exports.getActiveIncidents = async (req, res) => {
     const limitRaw = parseInt(req.query.limit || '20', 10);
     const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 20;
 
-    // ✅ clave: traemos más que "limit" para no perder criticals
-    const rawLimit = limit;
-    const preLimit = Math.min(rawLimit * 5, 100);
+    // Traemos más y luego reordenamos para no perder criticals
+    const preLimit = Math.min(limit * 5, 100);
 
     const incidents = await Incident.find({
       companyId: companyKey,
       status: { $in: ['OPEN', 'ACK'] },
       lastSeenAt: { $gte: since }
     })
-      .sort({ lastSeenAt: -1 }) // primero por recencia
-      .limit(preLimit)          // luego reordenamos por severidad en memoria
+      .sort({ lastSeenAt: -1 })
+      .limit(preLimit)
       .lean();
 
     // Orden final: critical primero, luego lastSeenAt desc
@@ -70,7 +67,7 @@ exports.getActiveIncidents = async (req, res) => {
       return new Date(b.lastSeenAt) - new Date(a.lastSeenAt);
     });
 
-    const finalIncidents = incidents.slice(0, rawLimit);
+    const finalIncidents = incidents.slice(0, limit);
 
     return res.json({
       window: windowStr,
@@ -85,10 +82,7 @@ exports.getActiveIncidents = async (req, res) => {
 
 // ===================== POST /api/incidents =====================
 // Crear incidente manual (demo / QA / soporte)
-// OJO: requiere fingerprint
-// POST /api/incidents
-// Crear incidente manual (demo / QA / soporte)
-// Recomendación: esta ruta debería usar verifyToken (JWT), no ingestAuth.
+// Recomendación: usar verifyToken (JWT), no ingestAuth.
 exports.createIncident = async (req, res) => {
   try {
     const companyKey = getCompanyKey(req);
@@ -110,30 +104,25 @@ exports.createIncident = async (req, res) => {
       occurrences = 1
     } = req.body || {};
 
-    // fingerprint requerido y normalizado
     const fp = String(fingerprint || '').trim();
     if (!fp) {
       return res.status(400).json({ message: 'fingerprint es requerido' });
     }
 
-    // normaliza severity (evita valores raros que rompen el orden)
     const sevRaw = String(severity || '').toLowerCase().trim();
     const allowedSev = new Set(['critical', 'warning', 'info']);
     const sev = allowedSev.has(sevRaw) ? sevRaw : 'warning';
 
-    // normaliza status (solo valores permitidos)
     const statusRaw = String(status || '').toUpperCase().trim();
     const allowedStatus = new Set(['OPEN', 'ACK', 'RESOLVED']);
     const st = allowedStatus.has(statusRaw) ? statusRaw : 'OPEN';
 
-    // fechas seguras
     const now = new Date();
     let fs = firstSeenAt ? new Date(firstSeenAt) : now;
     let ls = lastSeenAt ? new Date(lastSeenAt) : now;
     if (isNaN(fs.getTime())) fs = now;
     if (isNaN(ls.getTime())) ls = now;
 
-    // occurrences seguro (>= 1)
     let occ = parseInt(occurrences, 10);
     if (!Number.isFinite(occ) || occ < 1) occ = 1;
 
@@ -151,7 +140,6 @@ exports.createIncident = async (req, res) => {
       lastSeenAt: ls,
       occurrences: occ,
 
-      // Campos operativos
       ackAt: null,
       ackBy: null,
       resolvedAt: null,
@@ -161,7 +149,6 @@ exports.createIncident = async (req, res) => {
 
     return res.status(201).json({ message: 'Incident created', incident: doc });
   } catch (err) {
-    // Unique index: { companyId, fingerprint }
     if (err?.code === 11000) {
       return res.status(409).json({
         error: 'duplicate_incident',
@@ -174,7 +161,6 @@ exports.createIncident = async (req, res) => {
 };
 
 // ===================== PATCH /api/incidents/:id/resolve =====================
-// Resolver manualmente (sale del listado active)
 exports.resolveIncident = async (req, res) => {
   try {
     const companyKey = getCompanyKey(req);
@@ -190,7 +176,6 @@ exports.resolveIncident = async (req, res) => {
       { _id: id, companyId: companyKey },
       {
         $set: {
-          // ✅ Normalizado: RESOLVED
           status: 'RESOLVED',
           resolvedAt: new Date(),
           resolvedBy: userId,
@@ -212,7 +197,8 @@ exports.resolveIncident = async (req, res) => {
 };
 
 // ===================== PATCH /api/incidents/:id/reactivate =====================
-// (opcional) reactivar manualmente un incidente resuelto
+// Reabrir manualmente un incidente resuelto
+// OJO: esto NO es upsert. Solo cambia estado del incidente existente.
 exports.reactivateIncident = async (req, res) => {
   try {
     const companyKey = getCompanyKey(req);
@@ -226,13 +212,13 @@ exports.reactivateIncident = async (req, res) => {
       { _id: id, companyId: companyKey },
       {
         $set: {
-          // ✅ Normalizado: OPEN
           status: 'OPEN',
-          // ✅ Limpieza de estado operativo
+          lastSeenAt: new Date(), // opcional: lo hace "aparecer" como activo
           ackAt: null,
           ackBy: null,
           resolvedAt: null,
-          resolvedBy: null
+          resolvedBy: null,
+          resolutionNote: null
         }
       },
       { new: true }

@@ -11,23 +11,36 @@ const IncidentSchema = new mongoose.Schema(
     app: { type: String, default: '' },
     service: { type: String, default: '' },
 
-    severity: { type: String, enum: ['critical', 'warning', 'info'], default: 'critical' },
+    severity: {
+      type: String,
+      enum: ['critical', 'warning', 'info'],
+      default: 'critical'
+    },
 
     // “qué pasó”
-    pattern: { type: String, default: '' }, // message normalizado / titulo
-    title: { type: String, default: '' },   // título amigable (para UI)
+    pattern: { type: String, default: '' },       // message normalizado / patrón
+    title: { type: String, default: '' },         // título amigable (para UI)
     sampleMessage: { type: String, default: '' }, // último message visto
 
     // estado
-    status: { type: String, enum: ['active', 'resolved'], default: 'active', index: true },
+    status: {
+      type: String,
+      enum: ['OPEN', 'ACK', 'RESOLVED'],
+      default: 'OPEN',
+      index: true
+    },
 
     // time window
     firstSeenAt: { type: Date, required: true },
     lastSeenAt: { type: Date, required: true, index: true },
 
     // tracking
-    occurrences: { type: Number, default: 1 },
+    occurrences: { type: Number, default: 1, min: 1 },
     lastLogId: { type: mongoose.Schema.Types.ObjectId, ref: 'Log', default: null },
+
+    // acknowledge manual
+    ackAt: { type: Date, default: null },
+    ackBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 
     // resolución manual
     resolvedAt: { type: Date, default: null },
