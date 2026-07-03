@@ -6,6 +6,10 @@ const Plan    = require('../models/plan.model');
 const Incident = require('../models/incident.model');
 
 const crypto = require('crypto');
+const MAX_CONTEXT_BYTES = 32 * 1024;
+const MAX_MESSAGE_LENGTH = 5000;
+const MAX_FIELD_LENGTH = 300;
+const ALLOWED_LEVELS = new Set(['info', 'warning', 'critical']);
 
 function yyyymm(d = new Date()) {
   return d.toISOString().slice(0, 7).replace('-', '');
@@ -65,6 +69,22 @@ function toSafeString(v) {
   }
 
   return String(v).trim();
+}
+
+function cleanString(value, max = MAX_FIELD_LENGTH) {
+  if (value == null) return '';
+  return String(value).trim().slice(0, max);
+}
+
+function safeContext(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const json = JSON.stringify(value);
+  if (Buffer.byteLength(json, 'utf8') > MAX_CONTEXT_BYTES) {
+    const err = new Error('context too large');
+    err.status = 400;
+    throw err;
+  }
+  return value;
 }
 
 /**
@@ -244,17 +264,33 @@ exports.createLog = async (req, res) => {
       });
     }
 
+    const normalizedLevel = cleanString(level, 20).toLowerCase();
+    const safeMessage = cleanString(message, MAX_MESSAGE_LENGTH);
+
+    if (!ALLOWED_LEVELS.has(normalizedLevel) || !safeMessage) {
+      await rollbackMonthlyQuota({ companyId: companyKey, period, incBy });
+      return res.status(400).json({ message: 'level o message inválidos' });
+    }
+
+    let safeLogContext;
+    try {
+      safeLogContext = safeContext(context);
+    } catch (e) {
+      await rollbackMonthlyQuota({ companyId: companyKey, period, incBy });
+      return res.status(e.status || 400).json({ message: e.message });
+    }
+
     let ts = timestamp ? new Date(timestamp) : new Date();
 
     if (isNaN(ts.getTime())) ts = new Date();
 
     const log = new Log({
-      level,
-      service,
-      app,
-      message,
-      url,
-      context,
+      level: normalizedLevel,
+      service: cleanString(service, 120),
+      app: cleanString(app, 120),
+      message: safeMessage,
+      url: cleanString(url, 1000),
+      context: safeLogContext,
       timestamp: ts,
       userId,
       companyId: companyKey
@@ -314,7 +350,8 @@ exports.getLogs = async (req, res) => {
 
     const logs = await Log.find({ companyId: companyKey })
       .sort({ timestamp: -1 })
-      .limit(5000);
+      .limit(5000)
+      .lean();
 
     return res.json(logs);
 
@@ -372,7 +409,8 @@ exports.getServiceStatus = async (req, res) => {
 
     const logs = await Log.find({ companyId: companyKey })
       .sort({ timestamp: -1 })
-      .limit(5000);
+      .limit(5000)
+      .lean();
 
     const servicioMap = new Map();
 

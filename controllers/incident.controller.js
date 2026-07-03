@@ -1,5 +1,6 @@
 // controllers/incident.controller.js
 const Incident = require('../models/incident.model');
+const mongoose = require('mongoose');
 
 // =====================
 // Helpers
@@ -29,6 +30,11 @@ function getUserId(req) {
   return req.user?.id || null;
 }
 
+function cleanString(value, max = 1000) {
+  if (value == null) return '';
+  return String(value).trim().slice(0, max);
+}
+
 // Orden tipo “Sentry style”: critical primero
 const severityPriority = { critical: 0, warning: 1, info: 2 };
 
@@ -40,7 +46,7 @@ exports.getActiveIncidents = async (req, res) => {
       return res.status(401).json({ message: 'Unauthorized' });
     }
 
-    const windowStr = req.query.window || '60m';
+    const windowStr = cleanString(req.query.window || '60m', 20);
     const windowMs = parseWindowToMs(windowStr);
     const since = new Date(Date.now() - windowMs);
 
@@ -104,7 +110,7 @@ exports.createIncident = async (req, res) => {
       occurrences = 1
     } = req.body || {};
 
-    const fp = String(fingerprint || '').trim();
+    const fp = cleanString(fingerprint, 256);
     if (!fp) {
       return res.status(400).json({ message: 'fingerprint es requerido' });
     }
@@ -129,12 +135,12 @@ exports.createIncident = async (req, res) => {
     const doc = await Incident.create({
       companyId: companyKey,
       fingerprint: fp,
-      app: String(app || '').trim(),
-      service: String(service || '').trim(),
+      app: cleanString(app, 120),
+      service: cleanString(service, 120),
       severity: sev,
-      pattern: String(pattern || '').trim(),
-      title: String(title || '').trim(),
-      sampleMessage: String(sampleMessage || '').trim(),
+      pattern: cleanString(pattern, 300),
+      title: cleanString(title, 200),
+      sampleMessage: cleanString(sampleMessage, 5000),
       status: st,
       firstSeenAt: fs,
       lastSeenAt: ls,
@@ -172,6 +178,10 @@ exports.resolveIncident = async (req, res) => {
     const { id } = req.params;
     const { resolutionNote = '' } = req.body || {};
 
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid id' });
+    }
+
     const updated = await Incident.findOneAndUpdate(
       { _id: id, companyId: companyKey },
       {
@@ -179,7 +189,7 @@ exports.resolveIncident = async (req, res) => {
           status: 'RESOLVED',
           resolvedAt: new Date(),
           resolvedBy: userId,
-          resolutionNote: String(resolutionNote || '')
+          resolutionNote: cleanString(resolutionNote, 1000)
         }
       },
       { new: true }
@@ -207,6 +217,10 @@ exports.reactivateIncident = async (req, res) => {
     }
 
     const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid id' });
+    }
 
     const updated = await Incident.findOneAndUpdate(
       { _id: id, companyId: companyKey },

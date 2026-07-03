@@ -3,14 +3,18 @@ const mongoose = require('mongoose');
 const logSchema = new mongoose.Schema({
   timestamp: { type: Date, default: Date.now },
   level: { type: String, enum: ['info', 'warning', 'critical'], required: true },
-  service: String,
-  app: String,
-  companyId: String,
+  service: { type: String, default: '', trim: true, maxlength: 120 },
+  app: { type: String, default: '', trim: true, maxlength: 120 },
+  companyId: { type: String, required: true, index: true },
   message: String,
   context: Object,
-  url: String, // ✅ Agregar esta línea
+  url: { type: String, default: '', trim: true, maxlength: 1000 },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 });
+
+logSchema.index({ companyId: 1, timestamp: -1 });
+logSchema.index({ companyId: 1, level: 1, timestamp: -1 });
+logSchema.index({ companyId: 1, app: 1, service: 1, timestamp: -1 });
 
 module.exports = mongoose.model('Log', logSchema);
 // Exportamos el modelo Log para usarlo en los controladores

@@ -25,6 +25,11 @@ function pick(obj, keys) {
   return keys.reduce((acc, k) => (obj[k] !== undefined ? (acc[k] = obj[k], acc) : acc), {});
 }
 
+function cleanString(value, max = 120) {
+  if (value == null) return '';
+  return String(value).trim().slice(0, max);
+}
+
 /* ------------------------------ Core logic ------------------------------ */
 /**
  * GET /api/insights
@@ -51,7 +56,13 @@ exports.getInsights = async (req, res) => {
     const now = new Date();
     const defaultFrom = new Date(now.getTime() - 60 * 60 * 1000); // 60 min
     const from = parseDateOr(req.query.from, defaultFrom);
-    const to = parseDateOr(req.query.to, now);
+    let to = parseDateOr(req.query.to, now);
+    if (to <= from) to = now;
+
+    const maxRangeMs = 31 * 24 * 60 * 60 * 1000;
+    if (to.getTime() - from.getTime() > maxRangeMs) {
+      return res.status(400).json({ message: 'Rango de fechas demasiado amplio' });
+    }
 
     const unit = (req.query.unit === 'day' ? 'day' : 'hour');
     const buckets = Math.max(2, Math.min(parseInt(req.query.buckets || '7', 10), 30));
@@ -64,11 +75,12 @@ exports.getInsights = async (req, res) => {
     const baselineFrom = new Date(from.getTime() - baselineSpanMs);
 
     // Filtros opcionales
+    const level = cleanString(req.query.level, 20).toLowerCase();
     const baseMatch = {
       companyId: companyKey,
-      ...(req.query.app ? { app: req.query.app } : {}),
-      ...(req.query.service ? { service: req.query.service } : {}),
-      ...(req.query.level ? { level: req.query.level } : {}),
+      ...(req.query.app ? { app: cleanString(req.query.app) } : {}),
+      ...(req.query.service ? { service: cleanString(req.query.service) } : {}),
+      ...(level && ['critical', 'warning', 'info'].includes(level) ? { level } : {}),
     };
 
     // Helper para $dateTrunc según unidad

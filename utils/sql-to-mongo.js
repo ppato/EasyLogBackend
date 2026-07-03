@@ -6,9 +6,15 @@ const ALLOWED_FIELDS = [
 ];
 
 const ALLOWED_ORDER = ['ASC', 'DESC'];
+const MAX_QUERY_LENGTH = 2000;
+const MAX_IN_VALUES = 50;
 
 // ❗ Campos prohibidos en WHERE (se fuerzan desde el token en el controller)
 const DISALLOWED_WHERE_FIELDS = ['companyId']; // agrega 'userId' si quieres también bloquearlo
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function mustAllowed(field) {
   if (!ALLOWED_FIELDS.includes(field)) {
@@ -74,6 +80,7 @@ function parseCondition(cond) {
     mustAllowed(field);
     mustAllowedInWhere(field);
     const listRaw = mIn[2].split(',').map(s => parseValue(s.trim()));
+    if (listRaw.length > MAX_IN_VALUES) throw new Error('Lista IN demasiado larga');
     return { [field]: { $in: listRaw } };
   }
 
@@ -83,8 +90,9 @@ function parseCondition(cond) {
     const field = mLike[1];
     mustAllowed(field);
     mustAllowedInWhere(field);
-    const pattern = mLike[2].replace(/%/g, '.*');
-    if (pattern.length > 200) throw new Error('Patrón LIKE muy largo');
+    const rawPattern = mLike[2];
+    if (rawPattern.length > 120) throw new Error('Patrón LIKE muy largo');
+    const pattern = escapeRegex(rawPattern).replace(/%/g, '.*');
     return { [field]: { $regex: pattern, $options: 'i' } };
   }
 
@@ -136,6 +144,7 @@ function parseWhere(where) {
 
 function parseSqlQuery(sqlRaw) {
   if (!sqlRaw || typeof sqlRaw !== 'string') throw new Error('Query inválida');
+  if (sqlRaw.length > MAX_QUERY_LENGTH) throw new Error('Query demasiado larga');
   const sql = sqlRaw.replace(/\s+/g, ' ').trim();
 
   if (!/^SELECT\s+/i.test(sql)) throw new Error('Debe comenzar con SELECT');
