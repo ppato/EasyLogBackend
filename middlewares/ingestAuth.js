@@ -25,7 +25,8 @@ module.exports = function ingestAuth(req, res, next) {
     try {
       secret = getSecretByKid(kid);
     } catch (e) {
-      return res.status(500).json({ message: e.message });
+      console.error('[ingestAuth] key lookup failed:', e.message);
+      return res.status(403).json({ message: 'Invalid token' });
     }
 
     // 2) Verificar y validar claims
@@ -49,6 +50,6 @@ module.exports = function ingestAuth(req, res, next) {
 
     return next();
   } catch (err) {
-    return res.status(403).json({ message: 'Invalid token', detail: err.message });
+    return res.status(403).json({ message: 'Invalid token' });
   }
 };

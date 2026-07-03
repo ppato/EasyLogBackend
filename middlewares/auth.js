@@ -6,7 +6,11 @@ module.exports = function auth(req, res, next) {
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return res.status(401).json({ code: 'NO_TOKEN', message: 'Falta token' });
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, payload) => {
+  if (!process.env.JWT_SECRET) {
+    return res.status(500).json({ code: 'AUTH_CONFIG_ERROR', message: 'Auth misconfigured' });
+  }
+
+  jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] }, (err, payload) => {
     if (err) {
       if (err.name === 'TokenExpiredError') {
         return res.status(401).json({ code: 'TOKEN_EXPIRED', message: 'Sesión expirada' });
