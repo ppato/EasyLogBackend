@@ -3,6 +3,8 @@ const crypto = require('crypto');
 
 const CopilotCache = require('../models/copilotCache.model');
 const CopilotDailyUsage = require('../models/copilotDailyUsage.model');
+const MAX_QUESTION_LENGTH = 2000;
+const MAX_CONTEXT_BYTES = 16 * 1024;
 
 // (opcional) si quieres meter evidencia real desde logs:
 // const Log = require('../models/log.model');
@@ -85,6 +87,8 @@ async function consumeDailyQuota({ companyId, userId, limit = 5 }) {
  */
 async function callOpenAI({ apiKey, model, systemPrompt, userPrompt }) {
   const url = 'https://api.openai.com/v1/chat/completions';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), Number(process.env.OPENAI_TIMEOUT_MS || 15000));
 
   const body = {
     model,
@@ -95,18 +99,23 @@ async function callOpenAI({ apiKey, model, systemPrompt, userPrompt }) {
     ]
   };
 
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body)
-  });
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 
   if (!resp.ok) {
-    const txt = await resp.text().catch(() => '');
-    const err = new Error(`OpenAI error: ${resp.status} ${resp.statusText} ${txt}`);
+    const err = new Error(`OpenAI error: ${resp.status} ${resp.statusText}`);
     err.status = 502;
     throw err;
   }
@@ -145,15 +154,27 @@ exports.queryCopilot = async (req, res) => {
   if (!question || typeof question !== 'string') {
     return res.status(400).json({ message: 'question es requerido' });
   }
-  if (!context || typeof context !== 'object') {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) {
     return res.status(400).json({ message: 'context es requerido' });
   }
+  if (question.length > MAX_QUESTION_LENGTH) {
+    return res.status(400).json({ message: 'question demasiado larga' });
+  }
+  let contextBytes = 0;
+  try {
+    contextBytes = Buffer.byteLength(JSON.stringify(context), 'utf8');
+  } catch {
+    return res.status(400).json({ message: 'context inválido' });
+  }
+  if (contextBytes > MAX_CONTEXT_BYTES) {
+    return res.status(400).json({ message: 'context demasiado grande' });
+  }
 
-  const app = context.app || '';
-  const service = context.service || '';
-  const pattern = context.pattern || '';
-  const severity = context.severity || '';
-  const window = context.window || '';
+  const app = String(context.app || '').trim().slice(0, 120);
+  const service = String(context.service || '').trim().slice(0, 120);
+  const pattern = String(context.pattern || '').trim().slice(0, 300);
+  const severity = String(context.severity || '').trim().slice(0, 40);
+  const window = String(context.window || '').trim().slice(0, 40);
 
   const key = buildCacheKey({ companyId, app, service, pattern, severity, window });
 
@@ -264,10 +285,12 @@ Formato deseado:
     });
 
   } catch (err) {
-    console.error('Error en /api/copilot/query:', err);
+    console.error('Error en /api/copilot/query:', {
+      message: err?.message,
+      status: err?.status
+    });
     return res.status(err.status || 500).json({
-      message: 'Error consultando Copilot',
-      detail: err.message
+      message: 'Error consultando Copilot'
     });
   }
 };

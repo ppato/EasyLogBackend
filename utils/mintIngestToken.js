@@ -2,7 +2,7 @@
 require('dotenv').config();
 const jwt = require('jsonwebtoken');
 const { randomUUID } = require('crypto');
-const { getActiveSigningKey } = require('../util/jwtKeys');
+const { getActiveSigningKey } = require('./jwtKeys');
 
 const [,, companyId, service = 'generic', ttlDays = '90'] = process.argv;
 if (!companyId) {

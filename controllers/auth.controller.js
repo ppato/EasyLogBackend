@@ -16,6 +16,22 @@ function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
+function isValidEmail(email) {
+  return typeof email === 'string' &&
+    email.length <= 254 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isStrongEnoughPassword(password) {
+  return typeof password === 'string' && password.length >= 8 && password.length <= 128;
+}
+
+function cleanString(value, max = 120) {
+  if (value == null) return undefined;
+  const str = String(value).trim();
+  return str ? str.slice(0, max) : undefined;
+}
+
 function slugifyCompanyId(str = '') {
   return String(str)
     .trim()
@@ -35,7 +51,7 @@ function signToken(user) {
   return jwt.sign(
     { id: user._id, companyId: user.companyId },
     process.env.JWT_SECRET,
-    { expiresIn: '1h' }
+    { algorithm: 'HS256', expiresIn: '1h' }
   );
 }
 
@@ -45,6 +61,10 @@ function signToken(user) {
  */
 exports.register = async (req, res) => {
   try {
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PUBLIC_USER_REGISTRATION !== '1') {
+      return res.status(403).json({ message: 'Registro de usuarios deshabilitado' });
+    }
+
     let { email, password, companyId, name, phone, photoUrl, photo } = req.body;
 
     email = normalizeEmail(email);
@@ -52,6 +72,9 @@ exports.register = async (req, res) => {
 
     if (!email || !password || !companyId) {
       return res.status(400).json({ message: 'Faltan datos obligatorios' });
+    }
+    if (!isValidEmail(email) || !isStrongEnoughPassword(password) || companyId.length > 80) {
+      return res.status(400).json({ message: 'Datos inválidos' });
     }
 
     // 1) Email único global
@@ -72,10 +95,10 @@ exports.register = async (req, res) => {
       email,
       password: hashedPassword,
       companyId,
-      name,
-      phone,
+      name: cleanString(name),
+      phone: cleanString(phone, 40),
       // acepta photoUrl o "photo" (por compatibilidad con tu curl)
-      photoUrl: photoUrl || photo || DEFAULT_AVATAR,
+      photoUrl: cleanString(photoUrl || photo, 500) || DEFAULT_AVATAR,
     });
 
     await user.save();
@@ -103,6 +126,9 @@ exports.login = async (req, res) => {
 
     if (!email || !password) {
       return res.status(400).json({ message: 'Faltan datos obligatorios' });
+    }
+    if (!isValidEmail(email) || typeof password !== 'string' || password.length > 128) {
+      return res.status(400).json({ message: 'Credenciales inválidas' });
     }
 
     const user = await User.findOne({ email });
@@ -148,6 +174,11 @@ exports.registerCompany = async (req, res) => {
       session.endSession();
       return res.status(400).json({ message: 'Faltan datos obligatorios' });
     }
+    if (!isValidEmail(email) || !isStrongEnoughPassword(password) || companyName.length > 120 || companyId.length > 80) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(400).json({ message: 'Datos inválidos' });
+    }
 
     if (!companyId) {
       await session.abortTransaction();
@@ -172,7 +203,7 @@ exports.registerCompany = async (req, res) => {
     // Crear empresa con plan free por defecto
     const company = new Company({
       companyId,
-      name: companyName,
+      name: cleanString(companyName, 120),
       plan: 'free'
     });
 
@@ -184,9 +215,9 @@ exports.registerCompany = async (req, res) => {
       email,
       password: hashedPassword,
       companyId,
-      name: name || companyName,
-      phone,
-      photoUrl: photoUrl || photo || DEFAULT_AVATAR,
+      name: cleanString(name, 120) || companyName,
+      phone: cleanString(phone, 40),
+      photoUrl: cleanString(photoUrl || photo, 500) || DEFAULT_AVATAR,
     });
 
     await user.save({ session });
@@ -224,7 +255,9 @@ exports.updatePhotoUrl = async (req, res) => {
     const { userId } = req.params;
     const { photoUrl } = req.body;
 
-    if (!photoUrl) {
+    const safePhotoUrl = cleanString(photoUrl, 500);
+
+    if (!safePhotoUrl) {
       return res.status(400).json({ message: 'Falta la URL de la foto' });
     }
 
@@ -242,7 +275,7 @@ exports.updatePhotoUrl = async (req, res) => {
     // Además asegura mismo tenant
     const updated = await User.findOneAndUpdate(
       { _id: userId, companyId: req.user.companyId },
-      { photoUrl },
+      { photoUrl: safePhotoUrl },
       { new: true }
     );
 

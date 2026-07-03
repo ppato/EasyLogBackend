@@ -14,6 +14,15 @@ function makeTitle({ pattern, service } = {}) {
   return 'Runbook: incidente';
 }
 
+function cleanString(value, max = 500) {
+  if (value == null) return '';
+  return String(value).trim().slice(0, max);
+}
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * POST /api/runbooks
  * Guarda runbook (idempotente por companyId+cacheKey).
@@ -42,31 +51,38 @@ exports.createRunbook = async (req, res) => {
     }
 
     const safeSeverity = ['critical', 'warning', 'info'].includes(severity) ? severity : 'critical';
-    const finalTitle = (title && String(title).trim()) ? String(title).trim() : makeTitle({ pattern, service });
+    const safeApp = cleanString(app, 120);
+    const safeService = cleanString(service, 120);
+    const safePattern = cleanString(pattern, 300);
+    const safeContent = cleanString(content, 20000);
+    const safeCacheKey = cacheKey && typeof cacheKey === 'string' ? cleanString(cacheKey, 256) : null;
+    const finalTitle = (title && String(title).trim())
+      ? cleanString(title, 200)
+      : makeTitle({ pattern: safePattern, service: safeService });
     const finalSummary = (summary && String(summary).trim())
-      ? String(summary).trim()
-      : makeSummary(content);
+      ? cleanString(summary, 500)
+      : makeSummary(safeContent);
 
     // ✅ Idempotencia: si viene cacheKey, hacemos upsert por companyId+cacheKey
-    if (cacheKey && typeof cacheKey === 'string' && cacheKey.trim()) {
+    if (safeCacheKey) {
       const doc = await Runbook.findOneAndUpdate(
-        { companyId, cacheKey: cacheKey.trim() },
+        { companyId, cacheKey: safeCacheKey },
         {
           $setOnInsert: {
             companyId,
             userId,
-            cacheKey: cacheKey.trim(),
-            app,
-            service,
+            cacheKey: safeCacheKey,
+            app: safeApp,
+            service: safeService,
             severity: safeSeverity,
-            pattern,
+            pattern: safePattern,
             title: finalTitle,
             summary: finalSummary,
-            content,
+            content: safeContent,
             source: {
-              model: source?.model || null,
+              model: cleanString(source?.model, 120) || null,
               cacheHit: !!source?.cacheHit,
-              origin: source?.origin || 'unknown'
+              origin: ['mongo', 'openai', 'unknown'].includes(source?.origin) ? source.origin : 'unknown'
             }
           },
           // si el usuario vuelve a “guardar”, no lo duplicamos; solo refrescamos updatedAt
@@ -82,18 +98,18 @@ exports.createRunbook = async (req, res) => {
     const rb = new Runbook({
       companyId,
       userId,
-      app,
-      service,
+      app: safeApp,
+      service: safeService,
       severity: safeSeverity,
-      pattern,
+      pattern: safePattern,
       title: finalTitle,
       summary: finalSummary,
-      content,
+      content: safeContent,
       cacheKey: null,
       source: {
-        model: source?.model || null,
+        model: cleanString(source?.model, 120) || null,
         cacheHit: !!source?.cacheHit,
-        origin: source?.origin || 'unknown'
+        origin: ['mongo', 'openai', 'unknown'].includes(source?.origin) ? source.origin : 'unknown'
       }
     });
 
@@ -122,11 +138,11 @@ exports.listRunbooks = async (req, res) => {
     const companyId = req.user?.companyId;
     if (!companyId) return res.status(401).json({ message: 'Unauthorized' });
 
-    const limit = Math.min(parseInt(req.query.limit || '50', 10) || 50, 200);
-    const severity = req.query.severity;
-    const app = req.query.app;
-    const service = req.query.service;
-    const q = (req.query.q || '').toString().trim();
+    const limit = Math.min(Math.max(parseInt(req.query.limit || '50', 10) || 50, 1), 200);
+    const severity = cleanString(req.query.severity, 40);
+    const app = cleanString(req.query.app, 120);
+    const service = cleanString(req.query.service, 120);
+    const q = cleanString(req.query.q, 120);
 
     const filter = { companyId };
 
@@ -135,12 +151,13 @@ exports.listRunbooks = async (req, res) => {
     if (service) filter.service = service;
 
     if (q) {
+      const safeQ = escapeRegex(q);
       filter.$or = [
-        { title: { $regex: q, $options: 'i' } },
-        { summary: { $regex: q, $options: 'i' } },
-        { pattern: { $regex: q, $options: 'i' } },
-        { app: { $regex: q, $options: 'i' } },
-        { service: { $regex: q, $options: 'i' } }
+        { title: { $regex: safeQ, $options: 'i' } },
+        { summary: { $regex: safeQ, $options: 'i' } },
+        { pattern: { $regex: safeQ, $options: 'i' } },
+        { app: { $regex: safeQ, $options: 'i' } },
+        { service: { $regex: safeQ, $options: 'i' } }
       ];
     }
 

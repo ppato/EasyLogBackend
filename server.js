@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const compression = require('compression');
+const { createRateLimit } = require('./middlewares/rateLimit');
 
 // Rutas
 const authRoutes  = require('./routes/auth.routes');   // públicas: /api/login, /api/register, etc.
@@ -24,10 +25,15 @@ const incidentRoutes = require('./routes/incident.routes');
 const auth = require('./middlewares/auth');
 
 const app = express();
+app.set('trust proxy', 1);
 
 /* -------- Seguridad / compresión -------- */
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
+}));
 app.use(compression());
+app.disable('x-powered-by');
 
 /* -------- CORS dinámico (local + prod Render + previews Vercel) --------
    En Render define: CORS_ORIGIN=https://easy-log-saa-s.vercel.app[,https://tu-dominio.com]
@@ -60,10 +66,14 @@ const corsOptions = {
       const base = `${url.protocol}//${url.hostname}`;
       const host = url.hostname;
 
+      const allowVercelPreviews =
+        process.env.NODE_ENV !== 'production' ||
+        process.env.CORS_ALLOW_VERCEL_PREVIEWS === '1';
+
       ok =
         allowList.includes(origin) ||
         allowList.includes(base)   ||
-        /\.vercel\.app$/i.test(host); // previews Vercel
+        (allowVercelPreviews && /\.vercel\.app$/i.test(host));
     } catch (_) {
       ok = false;
     }
@@ -75,7 +85,7 @@ const corsOptions = {
 };
 
 // Modo permisivo temporal (debug local): exporta CORS_ANY=1
-if (process.env.CORS_ANY === '1') {
+if (process.env.CORS_ANY === '1' && process.env.NODE_ENV !== 'production') {
   console.warn('[CORS] Permissive mode enabled (CORS_ANY=1)');
   app.use(cors());
   app.options('*', cors());
@@ -88,6 +98,18 @@ if (process.env.CORS_ANY === '1') {
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
+app.use('/api', createRateLimit({
+  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
+  max: Number(process.env.RATE_LIMIT_MAX || 600),
+  keyPrefix: 'api'
+}));
+
+app.use(['/api/login', '/api/register', '/api/register-company'], createRateLimit({
+  windowMs: Number(process.env.AUTH_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000),
+  max: Number(process.env.AUTH_RATE_LIMIT_MAX || 20),
+  keyPrefix: 'auth'
+}));
+
 /* -------- Healthcheck -------- */
 app.get('/health', (_, res) => {
   res.json({ ok: true, ts: new Date().toISOString() });
@@ -95,16 +117,38 @@ app.get('/health', (_, res) => {
 
 /* -------- MongoDB -------- */
 mongoose.set('strictQuery', true);
+if (!process.env.MONGO_URI) {
+  console.error('❌ MONGO_URI is not configured');
+  process.exit(1);
+}
+
+if (!process.env.JWT_SECRET) {
+  console.error('❌ JWT_SECRET is not configured');
+  process.exit(1);
+}
+
+if (process.env.JWT_SECRET.length < 32 && process.env.NODE_ENV === 'production') {
+  console.error('❌ JWT_SECRET must be configured with at least 32 characters');
+  process.exit(1);
+}
+
+if (process.env.JWT_SECRET.length < 32) {
+  console.warn('⚠️ JWT_SECRET should be at least 32 characters before production');
+}
+
 mongoose
-  .connect(process.env.MONGO_URI)
+  .connect(process.env.MONGO_URI, {
+    serverSelectionTimeoutMS: 10000,
+    maxPoolSize: Number(process.env.MONGO_MAX_POOL_SIZE || 10)
+  })
   .then(() => console.log('✅ MongoDB connected'))
   .catch(err => console.error('❌ MongoDB error:', err));
 
 /* -------- Rutas API -------- */
 /* Públicas (no requieren token) */
 app.use('/api', authRoutes);   // /api/login, /api/register
-app.use('/api', queryRoutes);  // /api/query...
-app.use('/api', quotaRoutes);  // /api/quota...
+app.use('/api', auth, queryRoutes);  // /api/query...
+app.use('/api', auth, quotaRoutes);  // /api/quota...
 
 /* Protegidas (requieren token válido) */
 // ⭐️ IMPORTANTE: dentro de routes/log.routes.js usa router.get('/') (SIN '/logs')
@@ -125,7 +169,11 @@ app.use((req, res, next) => {
 
 /* -------- Error handler -------- */
 app.use((err, req, res, next) => {
-  console.error('💥 Error:', err);
+  console.error('💥 Error:', {
+    message: err?.message,
+    status: err?.status || err?.statusCode,
+    path: req.originalUrl
+  });
   if (res.headersSent) return next(err);
 
   // CORS bloqueado
@@ -135,7 +183,9 @@ app.use((err, req, res, next) => {
 
   // Si el middleware de auth u otros seteó un status explícito, respétalo
   const status = err.status || err.statusCode || 500;
-  const msg = err.message || 'Internal Server Error';
+  const msg = status >= 500 && process.env.NODE_ENV === 'production'
+    ? 'Internal Server Error'
+    : (err.message || 'Internal Server Error');
   res.status(status).json({ error: msg });
 });
 

@@ -14,11 +14,13 @@ module.exports = function (req, res, next) {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!process.env.JWT_SECRET) {
+      return res.status(500).json({ message: 'Auth misconfigured' });
+    }
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     req.user = decoded; // { id, companyId }
     next();
   } catch (err) {
     return res.status(401).json({ message: 'Invalid token.' });
   }
 };
-

@@ -7,7 +7,16 @@ const verifyToken = require('../middlewares/verifyToken'); // ✅ protección
 router.get('/:email', verifyToken, async (req, res) => {
   try {
     const email = decodeURIComponent(req.params.email);
-    const user = await User.findOne({ email }).select('-password');
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+
+    if (!normalizedEmail || normalizedEmail.length > 254 || !req.user?.companyId) {
+      return res.status(400).json({ message: 'Solicitud inválida' });
+    }
+
+    const user = await User.findOne({
+      email: normalizedEmail,
+      companyId: req.user.companyId
+    }).select('-password');
 
     if (!user) {
       return res.status(404).json({ message: 'Usuario no encontrado' });
